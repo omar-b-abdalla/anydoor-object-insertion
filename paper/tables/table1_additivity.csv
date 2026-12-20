@@ -1,0 +1,7 @@
+axis,D14_iht_ratio,D16_iht_ratio,D16_dino_ratio
+overall,0.465,0.864,0.985
+occlusion,,0.154,
+viewpoint,0.713,0.829,1.072
+geometric,0.009,0.492,0.517
+lighting,0.012,0.918,0.889
+fine_detail,1.108,1.191,

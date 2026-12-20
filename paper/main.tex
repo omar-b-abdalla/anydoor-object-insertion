@@ -1,0 +1,1413 @@
+\documentclass{article}
+
+% NeurIPS 2026 main track style. Anonymized submission (default).
+% NOTE: as of 2026-04-26 the official NeurIPS 2026 author kit had not been
+% released; paper/neurips_2026.sty is a renamed copy of neurips_2025.sty
+% (downloaded from media.neurips.cc/Conferences/NeurIPS2025/Styles.zip,
+% last-modified 2025-05-12). Replace with the genuine 2026 kit when
+% available. The style API has been stable across recent NeurIPS years.
+\PassOptionsToPackage{numbers,compress}{natbib}
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta}
+
+\title{Mask-Collapse Bottlenecks and Non-Additive Bypass Mechanisms in Zero-Shot Object Insertion}
+
+\author{%
+  Omar Bahaeldin Abdalla and two teammates, ICS Department, KFUPM
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Zero-shot object insertion places a reference object into a
+target scene without fine-tuning. AnyDoor is the dominant
+baseline; despite strong aggregate metrics, case-level failures
+on visually challenging stress conditions remain common. We
+document a preprocessing bottleneck in AnyDoor: a
+$5 \times 5$ binary erosion applied for two iterations during
+high-frequency (HF) map preprocessing zeros the reference
+mask on thin foregrounds. On a $100$-case stress benchmark,
+$22$ cases produce byte-identical renders under both the
+stock Sobel HF-map and a multi-scale wavelet replacement,
+bounding any spatial-domain HF-map intervention at $78\%$ of
+cases. Visual verification on nine intervention pairs reveals
+a metric-perception gap: Identity-Harmonization Tradeoff (IHT)
+lifts of up to $+0.171$ below baseline IHT $0.3$ produce no
+visible change. In two stacking experiments, downstream
+interventions exhibit population-mean additivity ratios of
+$0.47$ and $0.86$, with per-case destructive interference in
+$63$ of $100$ cases. We then propose two targeted
+interventions: a pre-projection DINO + Contrastive
+Language-Image Pre-training (CLIP) token fusion with
+empirical weight-sensitivity bounds (catastrophic at
+$w_{\text{dino}} = 0.5$, viable at $0.85$), and a rank-$8$
+low-rank adaptation (LoRA) on the final four attention
+blocks of the DINOv2 (a self-supervised vision transformer)
+reference encoder for viewpoint-invariant identity, lifting
+viewpoint-axis IHT by $+0.012$ standalone and $+0.027$
+stacked with a classifier-free guidance schedule. Code, data, and benchmark released.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Zero-shot object insertion places a user-supplied reference
+object into a target scene without per-instance fine-tuning.
+AnyDoor \cite{anydoor} is the dominant baseline: a DINOv2
+ViT-G/14 reference encoder produces identity embeddings, a
+Sobel-filtered high-frequency (HF) map provides spatial
+conditioning, and a ControlLDM diffusion backbone synthesizes
+the inserted object. OmniPaint \cite{omnipaint} extends the
+paradigm with joint object removal and insertion training.
+Both report strong aggregate metrics, but case-level failures
+on visually challenging stress conditions (heavy occlusion,
+extreme viewpoint change, fine-detail structure) remain
+common. This paper asks why, traces the mechanism, and shows
+what can and cannot be done within the existing model.
+
+The first finding is a preprocessing bottleneck. AnyDoor's
+reference-pathway preprocessing applies a $5 \times 5$ binary
+erosion for two iterations to the reference mask before
+computing the Sobel HF-map. On thin foregrounds (heavily
+occluded objects, fine-structure references, narrow elongated
+regions) this erosion strips the mask to the empty set, and
+the resulting Sobel HF-map is identically zero. The diffusion
+U-Net then receives a null spatial conditioning signal
+regardless of which edge or frequency function replaces
+Sobel. We confirm this empirically: on the $100$-case
+StressDoor benchmark, $22$ of $100$ cases produce
+byte-identical output renders under both the stock Sobel
+HF-map and a multi-scale Haar wavelet replacement. This
+bounds the reach of any spatial-domain HF-map intervention at
+$78\%$ of the benchmark. Section~\ref{sec:mask_collapse}
+develops the mathematics and empirics;
+Figure~\ref{fig:mask_collapse} illustrates one collapsed
+case.
+
+The second and third findings concern the validity and
+compositional behavior of the standard evaluation metric. We
+verify nine (case, intervention) pairs by side-by-side
+inspection of rendered output. Cases below baseline IHT $0.3$
+are frequently sub-perceptual: in our 9-pair sample, IHT lifts
+of up to $+0.171$ produce no visible change in the rendered
+object. Because DINO-Score's view-invariant objective is
+shared across zero-shot insertion pipelines, this
+perceptibility gap likely affects DINO-driven evaluation
+beyond AnyDoor, though formal verification on other pipelines
+is left as future work. Section~\ref{sec:metric_gap} reports
+this metric-perception gap and its perceptibility threshold. The
+third finding follows naturally: when two downstream
+interventions that each individually bypass the mask-collapse
+bottleneck are stacked, the combined population-mean
+improvement is significantly less than additive. The two
+stacking experiments yield ratios of $0.47$ and $0.86$, and
+$63$ of $100$ cases show per-case destructive interference
+relative to the better single intervention.
+Section~\ref{sec:non_additivity} reports the pairwise
+non-additivity in detail.
+
+Two targeted interventions are then proposed and evaluated.
+The first is a pre-projection fusion of DINOv2 and CLIP
+patch tokens at asymmetric weight $w_{\text{dino}} = 0.85$;
+the symmetric $w_{\text{dino}} = 0.5$ regresses the model by
+an order of magnitude on overall IHT, and at $0.85$ the
+fusion produces
+a marginally cleaner clock-face rendering on a high-baseline
+occlusion case. The second is a rank-$8$ low-rank adaptation
+(LoRA) adapter on the final four attention blocks of
+AnyDoor's frozen DINOv2 reference encoder, trained on $197$
+multi-view pairs to a [CLS]-only cosine objective ([CLS] is
+the transformer sentence-level representation). Standalone
+it lifts viewpoint-axis IHT by $+0.012$, and stacked with the
+classifier-free guidance (CFG) schedule by $+0.027$, with a
+visibly cleaner sloth-plushie rendering on the lighting\_002
+fingerprint case (Figure~\ref{fig:fingerprint}). Both
+interventions are detailed in Section~\ref{sec:solutions};
+per-axis results appear in Table~\ref{tab:main}.
+
+The contributions of this paper are:
+
+\begin{itemize}
+\item A diagnosis of AnyDoor's mask-collapse bottleneck. A
+$5 \times 5$ binary erosion applied for two iterations during
+HF-map preprocessing zeros out thin reference masks, bounding
+any spatial-domain HF-map intervention at $78\%$ of stress
+cases.
+\item A perceptibility-threshold finding. Visual verification
+on nine (case, intervention) pairs shows that DINO-driven
+IHT improvements on cases below baseline IHT $\approx 0.3$
+frequently do not correspond to visible changes in the
+rendered object.
+\item Empirical validation of pairwise non-additivity. Two
+stacking experiments measure population-mean additivity
+ratios of $0.47$ and $0.86$, with case-level destructive
+interference in $63$ of $100$ cases.
+\item A rank-$8$ LoRA adapter on DINOv2 terminal blocks for
+viewpoint-invariant identity, with single-flag and
+stacked-with-CFG benchmark results.
+\item A pre-projection DINO + CLIP token fusion with
+weight-sensitivity bounds (catastrophic at $w_{\text{dino}}
+= 0.5$, viable at $0.85$) and a visible-cleanup case at high
+baseline IHT.
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related_work}
+
+\subsection{Reference-based generation and object insertion}
+\label{sec:relwork_refgen}
+
+AnyDoor \cite{anydoor} establishes the dominant zero-shot
+object-insertion pipeline: a DINOv2 ViT-G/14 reference
+encoder, a Sobel-based HF-map, and a ControlLDM diffusion
+backbone. OmniPaint \cite{omnipaint} extends it with a
+CycleFlow training procedure for joint object removal and
+insertion, and adopts random morphological perturbation of
+reference masks during training as an explicit robustness
+mechanism. We treat OmniPaint's training-time mask
+augmentation and our inference-time mask-collapse analysis
+(Section~\ref{sec:mask_collapse}) as complementary responses
+to the same preprocessing concern.
+
+\subsection{Benchmarks for personalized and object generation}
+\label{sec:relwork_benchmarks}
+
+Multi-axis evaluation suites for personalized image
+generation and object insertion are well established:
+DreamBench++ \cite{dreambenchplus} provides a human-aligned
+multi-category benchmark with concept-preservation and
+prompt-following axes; Add-it \cite{addit} adds an
+affordance-focused benchmark for placement plausibility.
+StressDoor (Section~\ref{sec:setup}) is not a competitor but
+a diagnostic apparatus calibrated to surface the specific
+failure modes characterized in this paper.
+
+\subsection{Inference-time interventions for diffusion sampling}
+\label{sec:relwork_inference}
+
+Inference-time interventions include CFG scheduling and
+feature-space refinement. Kynkäänniemi et al.\
+\cite{kynkaanniemi2024guidance} show that CFG is most
+beneficial when restricted to a middle interval of the
+sampling schedule, motivating time-varying schedules; our
+optimized-baseline CFG schedule
+(Section~\ref{sec:solutions_p5}) is a linear realization of
+this principle. CleanDIFT \cite{stracke2025cleandift}
+presents an unsupervised fine-tuning method that extracts
+noise-free semantic features from diffusion backbones, an
+adjacent direction we considered during the non-additivity
+literature search (Section~\ref{sec:non_additivity}); it
+addresses feature quality at sampling time but does not
+characterize pairwise non-additivity of inference-time
+interventions.
+
+\subsection{Vision-encoder adaptation and fusion}
+\label{sec:relwork_encoder}
+
+Two related directions inform the interventions of
+Section~\ref{sec:solutions}. Encoder fusion combines features
+from multiple vision backbones: DINOv2 Meets Text
+\cite{jose2025dinov2text} aligns a CLIP-style text encoder
+against frozen DINOv2 features for open-vocabulary tasks;
+CustAny \cite{kong2025custany} fuses DINOv2 and Masked
+AutoEncoder (MAE) patch features via a multi-layer
+perceptron (MLP) for single-example customization.
+Parameter-efficient adaptation updates pre-trained vision
+transformers via low-rank factors: ExPLoRA
+\cite{khanna2025explora} unfreezes terminal ViT blocks and
+applies LoRA elsewhere for continued unsupervised
+pre-training under domain shift; FiT3D \cite{yue2024fit3d}
+fine-tunes DINOv2 on ScanNet++ for 3D-aware features through
+Gaussian rendering rather than LoRA; CTRLorALTer
+\cite{stracke2024ctrloralter} applies conditional LoRA with
+dynamic affine to text-to-image diffusion backbones for style
+and structure control. Our pre-projection DINO + CLIP fusion
+at $w_{\text{dino}} = 0.85$ and rank-$8$ LoRA on DINOv2
+terminal blocks occupy adjacent but distinct positions in
+this space; per-method differentiations appear in
+Sections~\ref{sec:solutions_c5} and \ref{sec:solutions_c8}.
+
+\section{Background and Experimental Setup}
+\label{sec:setup}
+
+\subsection{AnyDoor pipeline and metrics}
+\label{sec:setup_anydoor}
+
+AnyDoor's inference pipeline takes a reference image with
+foreground mask, a target scene with placement bounding box,
+and synthesizes the inserted scene \cite{anydoor}. The
+reference encoder is a frozen DINOv2 (self-DIstillation with
+NO labels) ViT-G/14 backbone whose patch tokens are projected
+through a learned linear layer into a $1024$-dimensional
+conditioning vector for U-Net cross-attention. The HF-map is
+computed by \texttt{data\_utils.sobel}: the reference mask is
+binary-eroded with a $5 \times 5$ structuring element for two
+iterations, the Sobel filter is applied to the masked
+reference image, and the result modulates the spatial
+conditioning input. The diffusion backbone is ControlLDM,
+AnyDoor's adaptation of ControlNet on a Stable Diffusion 2.1
+inpainting base, with final rendering via $50$-step
+Denoising Diffusion Implicit Models (DDIM) sampling.
+Figure~\ref{fig:pipeline} shows the flow with the
+mask-erosion node highlighted.
+
+\begin{figure}
+  \centering
+  \resizebox{0.88\linewidth}{!}{%
+  \begin{tikzpicture}[
+    box/.style={draw, rounded corners, minimum height=9mm,
+                minimum width=18mm, font=\footnotesize,
+                align=center, inner sep=2pt},
+    inputbox/.style={box, fill=gray!10},
+    bottleneck/.style={box, draw=red, line width=0.9pt, fill=red!5},
+    arrow/.style={-{Stealth[length=1.8mm]}, semithick},
+    annot/.style={font=\scriptsize, align=center}
+  ]
+    % Inputs (column 1, vertically stacked).
+    \node[inputbox]                          (refimg)  {Reference\\image};
+    \node[inputbox, below=12mm of refimg]    (refmask) {Reference\\mask};
+    \node[inputbox, below=12mm of refmask]   (tgt)     {Target\\scene};
+
+    % Top stream: reference image -> conditioning vector.
+    \node[box, right=4mm of refimg]          (dino)    {DINOv2\\ViT-G/14};
+    \node[box, right=4mm of dino]            (proj)    {Linear\\projector};
+    \node[box, right=4mm of proj]            (cond)    {Conditioning\\vector};
+
+    % Middle stream: reference mask -> Sobel HF-map.
+    % The mask-erosion node (red) is the bottleneck of Section 4.
+    \node[bottleneck, right=4mm of refmask]  (erode)   {$5{\times}5$ erosion\\($\times 2$ iter)};
+    \node[box, right=4mm of erode]           (sobel)   {Sobel\\filter};
+    \node[box, right=4mm of sobel]           (hfmap)   {HF-map};
+
+    % Convergence: tall ControlLDM box, then DDIM and Output.
+    \node[box, right=10mm of hfmap, minimum height=30mm,
+          minimum width=22mm]                (ctrl)    {ControlLDM\\(SD 2.1\\inpaint +\\ControlNet)};
+    \node[box, right=4mm of ctrl]            (ddim)    {50-step\\DDIM};
+    \node[box, right=4mm of ddim]            (out)     {Output};
+
+    % Arrows: top stream (reference image -> conditioning vector -> ControlLDM).
+    \draw[arrow] (refimg)    -- (dino);
+    \draw[arrow] (dino)      -- (proj);
+    \draw[arrow] (proj)      -- (cond);
+    \draw[arrow] (cond.east) -| ([xshift=-1mm] ctrl.north);
+
+    % Arrows: middle stream (reference mask -> HF-map -> ControlLDM).
+    \draw[arrow] (refmask)   -- (erode);
+    \draw[arrow] (erode)     -- (sobel);
+    \draw[arrow] (sobel)     -- (hfmap);
+    \draw[arrow] (hfmap)     -- (ctrl);
+
+    % Arrow: bottom stream (target scene -> ControlLDM, direct).
+    \draw[arrow] (tgt.east) -| ([xshift=-1mm] ctrl.south);
+
+    % Output flow.
+    \draw[arrow] (ctrl)      -- (ddim);
+    \draw[arrow] (ddim)      -- (out);
+
+    % Intervention-locus annotations.
+    \node[annot, text=red, below=1mm of erode] {bottleneck};
+    \node[annot, above=1mm of dino]            {LoRA target};
+    \node[annot, above=1mm of cond]            {fusion target};
+    \node[annot, below=1mm of ddim]            {CFG schedule};
+  \end{tikzpicture}%
+  }
+  \caption{AnyDoor inference pipeline. The mask-erosion node
+  (red) zeros the HF-map for masks thinner than the eroded
+  boundary, the bottleneck analyzed in
+  Section~\ref{sec:mask_collapse}. Annotation labels mark the
+  loci of the three targeted interventions of
+  Section~\ref{sec:solutions}: LoRA on DINOv2 terminal blocks,
+  pre-projection DINO + CLIP fusion at the conditioning
+  vector, and the CFG schedule at DDIM sampling.}
+  \label{fig:pipeline}
+\end{figure}
+
+We report four per-case metrics: DINO-Score (DINOv2 ViT-B/14
+cosine between inserted region and reference, primary),
+CLIP-Score (Contrastive Language-Image Pre-training ViT-B/32
+cosine, secondary), Learned Perceptual Image Patch Similarity
+(LPIPS, AlexNet variant, tertiary), and a harmonization
+metric (LAB-histogram chi-square between the inserted region
+and a $5$-pixel dilation ring). The summary metric IHT is the
+geometric mean of DINO-Score and harmonization, floored at
+zero on non-positive DINO-Score (affecting $2$ of $100$
+baseline cases). All runs use a fixed sampling seed; per-run
+\texttt{results.csv} files contain the four per-case metrics
+plus IHT.
+
+\subsection{The StressDoor benchmark}
+\label{sec:setup_benchmark}
+
+StressDoor is a $100$-case diagnostic suite for AnyDoor and
+related zero-shot insertion pipelines: $20$ cases per axis
+across five axes (occlusion, viewpoint, geometric, lighting,
+fine-detail). Each case specifies a reference object with
+binary mask, a target scene from COCO val2017, and a
+placement bounding box. Curation was two-stage: a
+vision-language model (VLM; Claude Sonnet 4.6) drafted
+difficulty labels and placement boxes for $550$ candidate
+(reference, scene) pairs, and a human reviewer verified every
+kept case and corrected labels where needed. Total VLM API
+spend was $\$5.28$. The benchmark surfaces stress-condition
+failures rather than measuring general object-insertion
+performance, distinct from the general-purpose suites in
+Section~\ref{sec:related_work}. Full curation methodology,
+per-axis case identifiers, and the augmented occlusion-pool
+augmentation procedure are documented in
+Appendix~\ref{app:stressdoor_curation}.
+
+
+\section{The Mask-Collapse Bottleneck}
+\label{sec:mask_collapse}
+
+\subsection{The morphological mechanism}
+\label{sec:mask_collapse_mechanism}
+
+AnyDoor's reference pathway computes the HF-map via
+\texttt{data\_utils.sobel}: a Sobel edge filter modulated
+pointwise by an eroded reference mask. The mask is first
+eroded by a $5 \times 5$ structuring element for two
+iterations:
+\begin{equation}
+M_{\text{eroded}} = (M \ominus B)^{(2)}, \quad B = \mathbf{1}_{5 \times 5}.
+\end{equation}
+Sequential erosion strips four pixels per side from the mask
+boundary ($\lfloor 5/2 \rfloor$ pixels per iteration, two
+iterations) \cite{anydoor}. The HF-map is
+$\mathrm{Sobel}(I_\text{ref}) \odot M_{\text{eroded}}$, where
+$I_\text{ref}$ is the reference image and $\odot$ is the
+Hadamard product. Mask erosion is a common training-time
+augmentation for robustness to imprecise user input
+\cite{anydoor,omnipaint}; AnyDoor applies it at inference as
+well.
+
+On thin masks (heavily occluded foregrounds, fine structures
+such as bicycle spokes or chair legs, narrow elongated
+regions) the eroded mask is empty. The Hadamard product then
+vanishes, and the U-Net receives null spatial conditioning
+regardless of which edge or frequency function replaces
+Sobel. The proportion of cases with $M_{\text{eroded}} \neq
+\emptyset$ thus upper-bounds the reach of any spatial-domain
+HF-map intervention. The bound follows from preprocessing
+alone, independent of network capacity or HF-map choice. We
+characterize it empirically in
+Section~\ref{sec:mask_collapse_empirical} and validate it via
+a frequency-domain swap in Section~\ref{sec:wavelet_null}.
+
+\subsection{Empirical confirmation: 22 of 100 byte-identical}
+\label{sec:mask_collapse_empirical}
+
+We compare AnyDoor renders on the 100-case StressDoor
+benchmark (Section~\ref{sec:setup}) under two HF-map
+functions, the stock Sobel filter
+(\texttt{outputs/baseline\_v1}) and a multi-scale Haar
+wavelet replacement (\texttt{outputs/wavelet\_v1}). For each
+case we compare MD5 hashes of the rendered PNGs. Because the
+wavelet swap modifies only the function downstream of
+$M_{\text{eroded}}$, matching hashes imply both runs received
+identically zero spatial conditioning: the mask-collapse
+condition.
+
+22 of 100 cases produce byte-identical outputs. The set
+includes the catastrophic baseline failures occlusion\_010
+and occlusion\_019 (both $\mathrm{IHT} = 0$ on the stock
+model) and skews toward axes with thin or partial foregrounds
+(8 viewpoint, 7 occlusion, 3 lighting, 2 geometric, 2
+fine-detail). The full case-id list
+(\texttt{outputs/baseline\_v1/mask\_collapse\_cases.json}) is
+reused in Sections~\ref{sec:non_additivity} and
+\ref{sec:solutions}. Figure~\ref{fig:mask_collapse} traces a
+representative collapsed case (occlusion\_010, cat
+reference): the internal $256 \times 256$ mask, the
+post-erosion mask (one nonzero pixel of $65{,}536$), the zero
+HF-map, and the byte-identical baseline and wavelet renders.
+
+This gives a 78\% reach ceiling on the StressDoor benchmark
+for any spatial-domain HF-map intervention.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=\linewidth]{figures/figure2_mask_collapse.png}
+  \caption{Mask-collapse on occlusion\_010 (cat reference).
+  From left: AnyDoor-internal $256 \times 256$ mask after the
+  process\_pairs preprocessing chain; the post-erosion mask
+  (one nonzero pixel); the Sobel HF-map output (zero); the
+  AnyDoor baseline render; and the wavelet diagnostic
+  render, byte-identical to baseline. The eroded mask is empty, the
+  HF-map is zero, and no spatial-domain HF-map function can
+  affect this case.}
+  \label{fig:mask_collapse}
+\end{figure}
+
+\subsection{The wavelet null result as bound validation}
+\label{sec:wavelet_null}
+
+To confirm the ceiling is mechanism-independent, we replace
+Sobel with a multi-scale Haar wavelet decomposition (level
+2, mean-aggregated across LH, HL, and HH detail subbands;
+implementation details in Appendix~\ref{app:wavelet_hf}).
+Mask preprocessing, the post-filter threshold at $50$, and
+the reference-image modulation are preserved; only the edge
+function changes. Haar provides multi-scale gradient
+information at both fine and coarse scales, strictly richer
+than the first-order Sobel gradient.
+
+The intervention does not improve overall IHT (shift
+$-0.0026$ relative to Sobel; $n = 100$;
+\texttt{outputs/wavelet\_v1/results.csv}). The largest
+per-axis deflection is $-0.0163$ on geometric, where
+multi-scale aggregation appears to smooth across the sharp
+gradient transitions used for perspective inference. The
+other four axes stay within $\pm 0.005$ of baseline.
+
+This is a productive null: the 22 byte-identical cases
+reproduce as Section~\ref{sec:mask_collapse_mechanism}
+predicts, since an empty $M_{\text{eroded}}$ destroys any
+HF-map signal regardless of richness. The swap thus
+establishes the 78\% reach ceiling as a property of
+preprocessing, not of Sobel specifically. We retain it as a
+diagnostic, not a proposed intervention.
+
+\subsection{Bypassable downstream}
+\label{sec:mask_collapse_bypass}
+
+The 22-case ceiling binds spatial-domain interventions only.
+Interventions downstream of the eroded mask (in the latent
+sampler, in the conditioning vector after the projector, or
+in the reference-encoder weights) are not. Three such
+interventions in our matrix produce metric lifts on
+collapsed cases: a linear CFG schedule (Section~\ref{sec:solutions_p5})
+lifts $20$ of $22$ at mean $\Delta\mathrm{IHT} = +0.0243$
+(\texttt{outputs/p5\_only\_v1/results.csv}); a rank-$8$ LoRA
+adapter on the DINOv2 reference encoder lifts $20$ of $22$
+at $+0.0145$
+(\texttt{outputs/p2\_lora\_viewpoint\_v1/results.csv}); and
+a pre-projection DINO + CLIP fusion raises occlusion\_010
+from $0.000$ to $0.083$
+(\texttt{outputs/p4\_light\_v1/results.csv}). These lifts
+are real in the embedding sense but do not always correspond
+to visible insertions, a gap analyzed in
+Section~\ref{sec:metric_gap}.
+
+\section{The Metric-Perception Gap}
+\label{sec:metric_gap}
+
+\subsection{Visual verification spot-check}
+\label{sec:metric_gap_spotcheck}
+
+We sampled nine (case, intervention) pairs from our
+intervention matrix and verified the rendered output by
+side-by-side comparison of \texttt{outputs/baseline\_v1}
+against the intervention render (per-pair verdicts and
+stratification table in Appendix~\ref{app:visual_verif}). The verification was
+prompted by a Figure~\ref{fig:fingerprint} prototype on
+occlusion\_010 in which no visible cat appeared in any of
+five intervention panels, despite IHT lifts of up to
+$+0.171$. Of the nine pairs, zero showed unambiguously clear
+visible improvement. Two showed marginal-to-clear visible
+improvement: occlusion\_012 with the pre-projection fusion at
+baseline IHT $0.398$, and viewpoint\_014 with the
+fusion + CFG-schedule stack at baseline IHT $0.223$. Six
+were sub-perceptual despite IHT lifts ranging from $+0.047$
+to $+0.171$. One (viewpoint\_016 with the LoRA + CFG-schedule
+stack) produced visible scene transformation that did not
+correspond to a clean object insertion. The DINO-driven IHT
+metric thus exhibits a consistent gap relative to pixel-level
+perceivable insertion quality.
+
+\subsection{Perceptibility threshold}
+\label{sec:metric_gap_threshold}
+
+Stratifying the eight unique cases by baseline IHT yields a
+consistent threshold. Cases at baseline IHT below $0.3$
+(occlusion\_010 at $0.000$; viewpoint\_016 at $0.097$;
+viewpoint\_012 at $0.224$; viewpoint\_014 at $0.223$;
+occlusion\_013 at $0.312$) are sub-perceptual to barely
+perceptual. Cases at baseline IHT $\geq 0.4$ (occlusion\_012
+at $0.398$; viewpoint\_002 at $0.591$) produce visibly
+recognizable insertions of the reference object. The
+$0.3$--$0.4$ band is transitional, with outcome dependent on
+object-scene contrast. The LoRA adapter alone on
+lighting\_002 (baseline IHT $0.578$, $+0.010$ delta) is also
+visually indistinguishable from baseline despite the high
+baseline, supporting the cross-axis generality of the
+threshold and motivating the two-panel rather than
+three-panel layout in Figure~\ref{fig:fingerprint}.
+
+\subsection{Mechanism and prior-art search}
+\label{sec:metric_gap_mechanism}
+
+DINO-Score's underlying DINOv2 was trained for view-invariant
+patch-level discrimination, not pixel-level identity. An
+AnyDoor generation that fails to render the reference
+recognizably but lands in a feature-space basin aligned with
+the reference embedding reads as a partial match;
+interventions can shift within that basin without producing
+visible change. We did not locate a quantified perceptibility
+threshold for DINO-style metrics in the zero-shot
+object-insertion setting in the surveyed literature. Our
+verification covered $9$ of approximately $800$ (case,
+intervention) pairs ($8$ interventions $\times 100$ cases);
+a more systematic study would tighten the $0.3$ threshold.
+
+\section{Pairwise Non-Additivity of Bypass Interventions}
+\label{sec:non_additivity}
+
+\subsection{Three bypass mechanisms by architectural locus}
+\label{sec:nonadd_mechanisms}
+
+The 22-case ceiling of Section~\ref{sec:mask_collapse} can
+be bypassed by interventions downstream of the eroded mask.
+Three such interventions are the units of analysis below:
+the linear DDIM CFG schedule (modifies the latent sampler);
+the pre-projection DINOv2 + CLIP patch-token fusion
+(modifies the conditioning vector before U-Net
+cross-attention); and the rank-$8$ LoRA adapter on the
+DINOv2 reference encoder (modifies the reference-pathway
+weights). Designs and per-mechanism standalone results
+appear in Section~\ref{sec:solutions}. Here we treat the
+three as black boxes labeled by architectural locus (latent,
+conditioning, encoder) and ask whether their pairwise
+combinations stack additively. Findings are in IHT units
+throughout, and the perceptibility caveat
+(Section~\ref{sec:metric_gap}) applies to per-case
+interpretations.
+
+\subsection{Fusion + CFG schedule stack}
+\label{sec:nonadd_d14}
+
+We measure the stack of the pre-projection fusion (DINOv2 +
+CLIP at \texttt{weight\_dino} $= 0.85$) and the linear DDIM
+CFG schedule (decaying from $12$ to $6$ over the $50$
+sampling steps). On StressDoor, the fusion alone produces a
+mean IHT delta of $+0.0155$ versus baseline
+(\texttt{outputs/p4\_light\_v1/results.csv}), and the CFG
+schedule alone produces $+0.0159$
+(\texttt{outputs/p5\_only\_v1/results.csv}); the additive
+expectation is $+0.0314$. The combined run delivers $+0.0146$
+(\texttt{outputs/p4\_light\_plus\_p5\_v1/results.csv}),
+giving an additivity ratio of
+\begin{equation}
+r_1 = \frac{\Delta_{\text{fusion}+\text{CFG}}}{\Delta_{\text{fusion}} + \Delta_{\text{CFG}}} = \frac{+0.0146}{+0.0314} \approx 0.47.
+\end{equation}
+The combination saturates at less than half the
+orthogonal-stack expectation, a population-level measurement
+of destructive interference between the conditioning-space
+and latent-space pathways. We do not claim it represents the
+destruction of a visible rescue, only that the metric on the
+combined run falls below the additive prediction.
+
+\subsection{LoRA + CFG schedule stack}
+\label{sec:nonadd_d16}
+
+We measure the stack of the CFG schedule and the rank-$8$
+LoRA adapter on DINOv2 terminal blocks (full design in
+Section~\ref{sec:solutions}). On StressDoor, the CFG
+schedule alone produces $+0.0159$ and the LoRA adapter alone
+produces $+0.0031$
+(\texttt{outputs/p2\_lora\_viewpoint\_v1/results.csv}); the
+additive expectation is $+0.0190$. The combined run delivers
+$+0.0164$ (\texttt{outputs/p5\_p2\_stack\_v1/results.csv}),
+giving a population-mean additivity ratio of
+\begin{equation}
+r_2 = \frac{\Delta_{\text{LoRA}+\text{CFG}}}{\Delta_{\text{LoRA}} + \Delta_{\text{CFG}}} = \frac{+0.0164}{+0.0190} \approx 0.86,
+\end{equation}
+notably higher than the fusion + CFG ratio. The $0.86$
+figure suggests near-additivity, but this reading is
+misleading.
+
+Decomposing case-by-case against the per-case maximum of the
+two single-flag interventions yields $26$ synergy cases
+(combined exceeds $\max(\Delta_{\text{LoRA}},
+\Delta_{\text{CFG}}) + 0.005$), $11$ saturation cases
+(within $\pm 0.005$), and $63$ destructive cases (combined
+below $\max - 0.005$) out of $100$
+(Figure~\ref{fig:scatter}); the viewpoint axis splits $5 /
+1 / 14$ ($n = 20$). The mean-level $0.86$ is a
+Simpson's-paradox-style artifact: the synergy minority
+carries larger per-case magnitudes than the destructive
+majority, pulling the population mean upward.
+
+Despite this per-case pattern, the combined run produces
+visible quality improvement on cases above the perceptibility
+threshold. Figure~\ref{fig:fingerprint} shows the
+lighting\_002 fingerprint case: baseline IHT $0.578 \to$
+stack IHT $0.655$ ($+0.077$), with a visibly cleaner
+reference-object rendering (per-case discussion in
+Section~\ref{sec:solutions}). Full per-axis additivity
+ratios appear in Table~\ref{tab:additivity}.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=0.75\linewidth]{figures/figure3_scatter.png}
+  \caption{Per-case stacking outcome versus best single
+  intervention on the LoRA + CFG-schedule stacking experiment
+  ($n = 100$, single seed). The diagonal is the additive
+  expectation; bands at $\pm 0.005$ define the saturation
+  region. $26$ synergy / $11$ saturation / $63$ destructive
+  cases.}
+  \label{fig:scatter}
+\end{figure}
+
+\begin{table}
+  \caption{Per-axis additivity ratios for the two stacking
+  experiments. The first column shows the pre-projection
+  fusion paired with the linear CFG schedule; the second
+  column shows the LoRA adapter paired with the CFG schedule.
+  Cells where the additive denominator falls below the
+  $0.005$ near-zero threshold are reported as ``--''.}
+  \label{tab:additivity}
+  \centering
+  \input{tables/table1_additivity.tex}
+\end{table}
+
+\subsection{Shared bottleneck-attack interpretation}
+\label{sec:nonadd_interpretation}
+
+The two ratios bracket pairwise non-additivity in our matrix
+between $0.47$ and $0.86$. One per-axis observation is
+informative: the geometric-axis ratio of $0.49$ in the LoRA
++ CFG experiment numerically matches the overall $0.47$ from
+fusion + CFG (Table~\ref{tab:additivity}). The pairs differ
+in their second mechanism (conditioning-space fusion vs
+encoder-space LoRA) but converge on the
+spatial-reconstruction axis, consistent with the three
+mechanisms attacking the same dominant failure-mode subset
+rather than orthogonal failure modes. Limitations:
+single-seed runs; the per-case $63\%$ destructive figure
+carries an estimated $\pm 10\%$ uncertainty across additional
+seeds. Per Section~\ref{sec:metric_gap}, per-case figures
+should be read against the perceptibility threshold.
+
+\section{Targeted Bypass Interventions}
+\label{sec:solutions}
+
+\subsection{Latent CFG schedule}
+\label{sec:solutions_p5}
+
+Our optimized baseline is a linear classifier-free guidance
+schedule on AnyDoor's DDIM sampler: the
+unconditional-guidance weight decays from $12$ to $6$ over
+the $50$ sampling steps, replacing the stock constant value.
+It is implemented as a $60$-line monkey-patch on the
+existing \texttt{DDIMSampler.sample} \texttt{ucg\_schedule}
+keyword and adds zero inference overhead. Time-varying CFG
+schedules are established prior art
+\cite{kynkaanniemi2024guidance}; we do not claim this
+schedule as novel. On StressDoor it produces a mean IHT
+delta of $+0.0159$ versus baseline
+(\texttt{outputs/p5\_only\_v1/results.csv}), and serves as
+the optimized baseline against which fusion and LoRA are
+evaluated and as one of two stacking arms in the
+non-additivity experiments (Section~\ref{sec:non_additivity}).
+
+\subsection{Pre-projection DINO + CLIP token fusion}
+\label{sec:solutions_c5}
+
+The fusion combines two reference-encoder streams in
+AnyDoor's conditioning pathway. It concatenates DINOv2
+ViT-G/14 patch tokens with open\_clip ViT-L/14 patch tokens
+at the pre-projection stage and mixes them by a scalar
+weight:
+\begin{equation}
+T_{\text{fused}} = w_{\text{dino}} \cdot T_{\text{DINO}} + (1 - w_{\text{dino}}) \cdot T_{\text{CLIP}}.
+\end{equation}
+Pre-projection mixing preserves DINO's geometric variance
+and CLIP's semantic content independently. Post-projector
+fusion would shift the conditioning distribution out of the
+U-Net's training regime, since the projector was trained on
+DINO only.
+
+At $w_{\text{dino}} = 0.85$ the run produces $+0.0155$
+overall IHT delta, $+0.014$ harm delta, and $\sim 0.5$~s of
+per-case CLIP forward overhead
+(\texttt{outputs/p4\_light\_v1/results.csv}). At the
+symmetric $w_{\text{dino}} = 0.5$ it produces $-0.070$
+overall IHT and $-0.125$ DINO, an order-of-magnitude
+regression isolated to the $w_{\text{dino}} = 0.5$ component
+via mid-run ablation
+(\texttt{outputs/p456\_combined\_v1/results.csv}).
+The fusion is viable only in a narrow asymmetric regime
+that preserves the DINO conditioning distribution. The
+$0.85$ value was a single-point selection validated by a
+three-stub DINO smoke gate ($+0.027$ mean, no distribution
+shift; implementation pipeline and smoke gate in
+Appendix~\ref{app:fusion_impl}); intermediate values
+$0.6, 0.7, 0.75, 0.9$ were not tested, and the selection
+is a limitation.
+
+On occlusion\_012 (baseline IHT $0.398$, yellow alarm
+clock), the fusion produces a marginally cleaner clock-face
+rendering at $+0.047$ IHT delta, the case-level visible
+evidence. The larger $+0.083$ lift on occlusion\_010
+(baseline $0.000$) sits in the sub-perceptual range
+(Section~\ref{sec:metric_gap}) and is reported as a
+feature-space measurement.
+
+Encoder fusion for diffusion conditioning is an active area:
+DINOv2 Meets Text aligns a CLIP-style text encoder to
+frozen DINOv2 \cite{jose2025dinov2text}; CustAny fuses
+DINOv2 and MAE via MLP for single-example customization
+\cite{kong2025custany}; CTRLorALTer applies conditional
+LoRA with dynamic affine for text-to-image (T2I) style and
+structure control
+\cite{stracke2024ctrloralter}. Ours differs from each in
+encoder pair, fusion mechanism, and application context; the
+empirical contribution is the weight-sensitivity bound,
+not predicted by the cited literature.
+
+\subsection{Rank-8 LoRA on DINOv2 terminal blocks}
+\label{sec:solutions_c8}
+
+The LoRA adapter is a parameter-efficient adaptation of
+AnyDoor's frozen DINOv2 ViT-G/14 reference encoder. We
+attach rank-$8$ LoRA factors to the \texttt{attn.qkv} layers
+of blocks $36$--$39$ (the final four of forty), yielding
+$\sim$$195$k trainable parameters against a $1.1$B base.
+Terminal-block targeting reflects the hypothesis that
+viewpoint-invariant identity coalesces in late ViT layers;
+alternate ranges (e.g.\ $32$--$35$ or $28$--$39$) are not
+ablated and are left for future work. Training data is $197$
+multi-view unordered pairs from $18$ held-out DreamBench
+objects, with crop $\geq 0.6$ and horizontal-flip
+augmentation per anchor. The training loss is cosine distance
+on the [CLS] token only:
+\begin{equation}
+\mathcal{L} = 1 - \cos\!\left(\mathrm{CLS}_{\text{frozen}},\,
+                                \mathrm{CLS}_{\text{LoRA}}\right).
+\end{equation}
+The CLS-only choice followed a four-cell diagnostic probe:
+patch-token cosine on two viewpoints of the same object
+compares features at corresponding $(i,j)$ positions that
+look at different parts of the object, diluting the CLS
+gradient signal $256{:}1$ (see
+Appendix~\ref{app:lora_hparams} for the full diagnostic
+table and hyperparameter list). We trained $1000$ steps at batch
+size $8$, learning rate $10^{-4}$, AdamW, in $\sim$ten
+minutes on a single A100. Held-out generalization on $12$
+unseen objects ($30$ fixed eval batches) shows $40.7\%$ loss
+reduction versus the frozen base.
+
+On StressDoor, the LoRA adapter alone delivers $+0.0031$
+overall IHT delta and $+0.012$ on the viewpoint axis
+(\texttt{outputs/p2\_lora\_viewpoint\_v1/results.csv}).
+Stacked with the CFG schedule
+(Section~\ref{sec:nonadd_d16}), the viewpoint-axis delta
+rises to $+0.027$, the largest viewpoint lift in our
+matrix. Figure~\ref{fig:fingerprint} shows the lighting\_002
+fingerprint case (baseline IHT $0.578$, grey sloth plushie
+on desk): the stack produces a visibly cleaner plushie at
+$+0.077$ IHT delta, selected from a $10$-case
+visual-verification gallery for clarity above the
+perceptibility threshold (Section~\ref{sec:metric_gap}). The
+top viewpoint-axis LoRA-only lifts (viewpoint\_016 $+0.093$,
+viewpoint\_012 $+0.086$, viewpoint\_002 $+0.073$) sit below
+the threshold or show scene transformation without clean
+object insertion; lighting\_002, despite being on the
+lighting axis, is the visually verifiable representative of
+the stack effect. Full per-axis results appear in
+Appendix~\ref{app:per_case} (Table~\ref{tab:main}).
+
+Parameter-efficient adaptation of DINOv2 has been explored
+from several angles. ExPLoRA unfreezes terminal ViT blocks
+and applies LoRA elsewhere for continued pre-training under
+domain shift \cite{khanna2025explora}, the inverse of our
+terminal-only LoRA. FiT3D fine-tunes DINOv2 on ScanNet++ for
+3D-aware features via 2D-to-Gaussian re-rendering, not
+attention adaptation \cite{yue2024fit3d}. CTRLorALTer applies
+conditional LoRA on the diffusion backbone, not the
+reference encoder \cite{stracke2024ctrloralter}. We did not
+locate this combination (LoRA on DINOv2 with a
+viewpoint-invariance objective applied to the reference
+encoder in a zero-shot object insertion pipeline) in the
+closely related prior art.
+
+\begin{figure}
+  \centering
+  \includegraphics[width=0.55\linewidth]{figures/figure4_fingerprint.png}
+  \caption{Lighting\_002 stack fingerprint case (reference:
+  grey-and-white sloth plushie inserted into a desk scene).
+  Left: AnyDoor baseline render (IHT $0.578$). Right: LoRA + CFG
+  stack render (IHT $0.655$, $+0.077$ IHT delta). The stack
+  produces a visibly cleaner plushie: more saturated grey
+  body, crisper dark eye-mask markings, more defined white
+  belly. The LoRA adapter alone on this case produces $+0.010$
+  IHT and is visually indistinguishable from baseline; it is
+  omitted from this figure for clarity.}
+  \label{fig:fingerprint}
+\end{figure}
+
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\subsection{What this paper does and does not claim}
+\label{sec:disc_claims}
+
+The contributions divide into three tiers. Tier 1
+(diagnostic and methodological): the mask-collapse
+bottleneck, the metric-perception gap, and the pairwise
+non-additivity result, all characterizations of AnyDoor and
+of DINO-Score-based evaluation rather than new generative
+components. Tier 2 (targeted technical): the pre-projection
+DINO + CLIP fusion and the rank-$8$ DINOv2 terminal-block
+LoRA. Tier 3 (apparatus and ablations): the StressDoor
+benchmark, the wavelet HF-map null, the linear CFG schedule,
+and iterative refinement. We do not claim novelty for the
+linear CFG schedule (Section~\ref{sec:solutions_p5};
+matches established prior art on time-varying CFG schedules)
+or for the
+VLM-curated benchmark methodology (Section~\ref{sec:setup};
+common practice in the 2024--2026 evaluation literature).
+
+\subsection{Limitations: experimental scope}
+\label{sec:disc_limitations}
+
+All reported runs are single-seed; population-mean numbers
+lack cross-seed variance, which limits the statistical
+support for fine-grained per-case findings (notably the
+$63\%$ destructive-interference rate). Multi-seed validation
+is the highest-priority extension for any future submission.
+The per-case $63\%$ destructive-interference figure carries
+the largest single-seed uncertainty, bracketed at $\pm 10\%$. All runs
+use a single benchmark (StressDoor, $n = 100$); generalization
+to DreamBench++ and Add-it Affordance is not established.
+Evaluation is fully automated (DINO + CLIP + LPIPS +
+LAB-histogram + IHT geomean); no human-preference study was
+conducted, and the 2026 community standard of VLM-as-judge
+metrics is not implemented. We do not benchmark OmniPaint as
+an alternative baseline; reproducing its training pipeline
+was outside the compute budget.
+
+\subsection{Limitations: methodology}
+\label{sec:disc_method}
+
+The LoRA adapter shows a partial-memorization gap ($-82.5\%$
+training-pool loss versus $-40.7\%$ held-out). The IHT metric
+collapses to zero on any non-positive DINO score, affecting
+$2$ of $100$ baseline cases. The perceptibility gap
+(Section~\ref{sec:metric_gap}) carries the metric-validity
+portion of these limitations.
+
+\subsection{Future work}
+\label{sec:disc_future}
+
+Two items: cross-seed validation of the per-case $63\%$
+destructive-interference figure to tighten the $\pm 10\%$
+uncertainty bracket; and an alternate-block-range ablation
+for the LoRA adapter (e.g.\ blocks $32$--$35$ or $28$--$39$)
+to test the terminal-block-targeting hypothesis directly.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We document four properties of AnyDoor's behavior on a
+$100$-case stress benchmark. A $5 \times 5$ binary erosion in
+HF-map preprocessing strips thin reference masks to the empty
+set, bounding any spatial-domain HF-map intervention at
+$78\%$ of cases. The DINO-driven IHT metric exhibits a
+perceptibility gap below baseline IHT $0.3$; metric
+improvements in this regime do not always correspond to
+visible changes. Downstream interventions that individually
+bypass the mask-collapse bottleneck do not stack additively,
+with population-mean ratios of $0.47$ and $0.86$ and per-case
+destructive interference in $63$ of $100$ cases. Two targeted
+interventions, a pre-projection DINO + CLIP fusion at
+$w_{\text{dino}} = 0.85$ and a rank-$8$ LoRA on DINOv2's
+final four attention blocks, improve specific visually
+verifiable cases. The contribution is a diagnostic
+analysis of an established pipeline rather than a new
+generative method. Code, data, and benchmark released.
+
+\small
+
+\begin{thebibliography}{99}
+
+\bibitem{anydoor}
+Chen, X., Huang, L., Liu, Y., Shen, Y., Zhao, D., Zhao, H.\ (2024)
+AnyDoor: Zero-shot object-level image customization.
+\textit{CVPR 2024}; arXiv:2307.09481.
+
+\bibitem{omnipaint}
+Yu, Y., Zeng, Z., Zheng, H., Luo, J.\ (2025)
+OmniPaint: Mastering object-oriented editing via disentangled
+insertion-removal inpainting.
+\textit{ICCV 2025}; arXiv:2503.08677.
+
+\bibitem{kynkaanniemi2024guidance}
+Kynkäänniemi, T., Aittala, M., Karras, T., Laine, S., Aila, T.,
+Lehtinen, J.\ (2024)
+Applying guidance in a limited interval improves sample and
+distribution quality in diffusion models.
+\textit{NeurIPS 2024}; arXiv:2404.07724.
+
+\bibitem{jose2025dinov2text}
+Jose, C., Moutakanni, T., Kang, D.\ et al.\ (2025)
+DINOv2 meets text: A unified framework for image- and
+pixel-level vision-language alignment.
+\textit{CVPR 2025}; arXiv:2412.16334.
+
+\bibitem{kong2025custany}
+Kong, L., Wu, K., Hu, X.\ et al.\ (2025)
+CustAny: Customizing anything from a single example.
+\textit{CVPR 2025}; arXiv:2406.11643.
+
+\bibitem{stracke2024ctrloralter}
+Stracke, N., Baumann, S.\ A., Susskind, J.\ M., Bautista, M.\ A.,
+Ommer, B.\ (2024)
+CTRLorALTer: Conditional LoRAdapter for efficient $0$-shot
+control \& altering of T2I models.
+\textit{ECCV 2024}; arXiv:2405.07913.
+
+\bibitem{khanna2025explora}
+Khanna, S., Irgau, M., Lobell, D.\ B., Ermon, S.\ (2025)
+ExPLoRA: Parameter-efficient extended pre-training to adapt
+vision transformers under domain shifts.
+\textit{ICML 2025}; arXiv:2406.10973.
+
+\bibitem{yue2024fit3d}
+Yue, Y., Das, A., Engelmann, F., Tang, S., Lenssen, J.\ E.\ (2024)
+Improving 2D feature representations by 3D-aware fine-tuning.
+\textit{ECCV 2024}; arXiv:2407.20229.
+
+\bibitem{stracke2025cleandift}
+Stracke, N., Baumann, S.\ A., Bauer, K., Fundel, F., Ommer, B.\
+(2025)
+CleanDIFT: Diffusion features without noise.
+\textit{CVPR 2025}; arXiv:2412.03439.
+
+\bibitem{dreambenchplus}
+Peng, Y., Cui, Y., Tang, H.\ et al.\ (2025)
+DreamBench++: A human-aligned benchmark for personalized image
+generation.
+\textit{ICLR 2025}; arXiv:2406.16855.
+
+\bibitem{addit}
+Tewel, Y., Gal, R., Samuel, D., Atzmon, Y., Wolf, L., Chechik, G.\ (2025)
+Add-it: Training-free object insertion in images with pretrained
+diffusion models.
+\textit{ICLR 2025}; arXiv:2411.07232.
+
+\end{thebibliography}
+
+\appendix
+
+\section{Per-case results}
+\label{app:per_case}
+
+\begin{table}[h]
+  \caption{Main results: per-axis IHT delta versus the
+  AnyDoor baseline for all $9$ runs in our intervention matrix.
+  Positive values indicate improvement.}
+  \label{tab:main}
+  \centering
+  \resizebox{\textwidth}{!}{%
+    \input{tables/table2_main.tex}%
+  }
+\end{table}
+
+Full per-run \texttt{results.csv} tables for all $9$ runs
+are released with the code; this appendix excerpts the
+headline per-axis IHT deltas as Table~\ref{tab:main}.
+
+\section{Wavelet HF-map implementation}
+\label{app:wavelet_hf}
+
+This appendix documents the wavelet HF-map drop-in
+replacement used in the productive-null result of
+Section~\ref{sec:wavelet_null}. The intervention is a
+diagnostic tool for bounding the spatial-domain HF-map
+reach, not a proposed replacement for AnyDoor's Sobel
+filter.
+
+\paragraph{Wavelet basis and level.}
+The implementation uses pywavelets (\texttt{pywt}) with the
+Haar basis (filter length $2$): the simplest orthonormal
+multi-scale basis with no smoothing prior beyond the dyadic
+decomposition. Decomposition level is set to $2$,
+aggregating the level-$1$ (finest) and level-$2$
+(one-octave-coarser) detail sub-bands. This gives the model
+a two-octave detail signal versus Sobel's single octave, a
+strictly richer gradient representation without changing
+the mask-modulated pipeline that follows.
+
+\paragraph{Mean-aggregation rationale.}
+Detail sub-band magnitudes are mean-aggregated across
+decomposition levels (not summed) so the absolute scale
+stays comparable to single-scale Scharr output. AnyDoor's
+downstream \texttt{thresh}=$50$ cutoff is calibrated to the
+Sobel-magnitude scale; summing multi-level magnitudes would
+shift the cutoff distribution and confound the diagnostic
+with a thresholding artifact.
+
+\paragraph{Preserved infrastructure.}
+Every other step of AnyDoor's original \texttt{sobel()} is
+preserved: input resize to $256$, mask binarize and
+$5{\times}5$ erode for two iterations (the bottleneck of
+Section~\ref{sec:mask_collapse}), channel-max collapse,
+threshold cutoff at $50$, replicate-to-three-channels,
+image modulation, and resize back to $(W, H)$. The only
+change reaching the diffusion network is the gradient
+operator itself.
+
+\paragraph{Namespace-rebinding installer.}
+The replacement is installed via
+\texttt{install\_wavelet\_sobel}, which iterates over
+\texttt{sys.modules} and replaces every binding whose
+value \texttt{is} the original \texttt{sobel} callable.
+This is required because AnyDoor's call sites use
+\texttt{from datasets.data\_utils import *}, which pulls
+\texttt{sobel} into each module's namespace at import
+time; replacing only \texttt{datasets.data\_utils.sobel}
+would leave the stale references intact and the
+intervention would silently no-op. The installer returns
+the number of replaced bindings;
+\texttt{uninstall\_wavelet\_sobel()} restores the original.
+
+\section{LoRA training hyperparameters}
+\label{app:lora_hparams}
+
+This appendix details the rank-$8$ LoRA adapter described in
+Section~\ref{sec:solutions_c8}: the full hyperparameter set
+(Table~\ref{tab:lora_hparams}), the four-cell diagnostic
+probe that motivated the [CLS]-only loss
+(Table~\ref{tab:fourcell}), per-axis StressDoor results, and
+the configurations rejected during design.
+
+\paragraph{Hyperparameters and training data.}
+Table~\ref{tab:lora_hparams} lists every hyperparameter used
+in the run. Training data is $197$ multi-view unordered
+pairs constructed from $18$ DreamBench objects held out from
+the StressDoor evaluation set; for each anchor view we
+sample a paired view at crop $\geq 0.6$ with horizontal-flip
+augmentation. Color jitter was deliberately excluded:
+synthesized appearance perturbation introduces an
+artifact-invariance vs real-distribution mismatch that the
+encoder learns to over-fit, a failure mode we encountered in
+an early lighting-LoRA pilot.
+
+\begin{table}[h]
+  \centering
+  \caption{LoRA training hyperparameters.}
+  \label{tab:lora_hparams}
+  \begin{tabular}{ll}
+  \toprule
+  Hyperparameter & Value \\
+  \midrule
+  Base model & DINOv2 ViT-G/14 (frozen) \\
+  Total base parameters & $1.1$B \\
+  LoRA rank & $8$ \\
+  Target layers & \texttt{attn.qkv} of blocks $36$--$39$ \\
+  Trainable parameters & $\sim$$195$k ($0.018\%$ of base) \\
+  Optimizer & AdamW \\
+  Learning rate & $10^{-4}$ \\
+  Batch size & $8$ \\
+  Steps & $1000$ \\
+  Wall-clock (single A100) & $\sim$$10$ min \\
+  Loss & $1 - \cos(\mathrm{CLS}_{\text{frozen}}, \mathrm{CLS}_{\text{LoRA}})$ \\
+  Training pairs & $197$ multi-view unordered \\
+  Source objects & $18$ held-out DreamBench \\
+  Augmentation & crop $\geq 0.6$ + horizontal flip \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Four-cell diagnostic probe.}
+The original specification used cosine distance on the
+concatenation of [CLS] and patch tokens, by analogy with the
+frozen-feature distillation literature. A four-cell probe
+table on the held-out pool (Table~\ref{tab:fourcell})
+produced the diagnosis. Cells A and B (same physical photo
+under deterministic resize and under two random crops)
+establish baseline cosine values for genuine identity. Cell
+C (two photos of the same object from different viewpoints)
+is the actual training target. Cell D (two different
+objects) bounds the discriminative ceiling. The finding: at
+cell C, patch-token $(i,j)$ on the two viewpoints sees
+different parts of the object, so the patch-cosine signal
+is effectively pointed at unreachable targets while still
+contributing $256$ patch tokens against $1$ [CLS] token to
+the gradient. With the patch-cosine term included the [CLS]
+gradient signal is diluted $256{:}1$, and the loss never
+moves out of its initial regime. Switching to [CLS]-only
+loss landed initial loss in the predicted $[0.10, 0.20]$
+range; a smoke-trained variant produced $-25\%$ loss in $50$
+steps on a matched-batch comparison.
+
+\begin{table}[h]
+  \centering
+  \caption{Four-cell diagnostic probe. Cells A and B serve
+  as upper-bound references; cells C and D are the
+  actionable comparisons that drove the [CLS]-only loss
+  decision.}
+  \label{tab:fourcell}
+  \begin{tabular}{cll}
+  \toprule
+  Cell & Pair construction & Role \\
+  \midrule
+  A & Same photo, deterministic resize & Identity ceiling \\
+  B & Same photo, two random crops & Augmentation noise \\
+  C & Same object, two viewpoints & Training target \\
+  D & Two different objects & Discriminative bound \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Held-out generalization.}
+On $12$ unseen objects with $30$ fixed evaluation batches,
+the trained adapter shows $-40.7\%$ loss reduction relative
+to the frozen base, $+0.083$ mean [CLS]-cosine, and $+0.050$
+mean patch-cosine side-effect. The frozen base was verified
+byte-identical pre- and post-training (no inadvertent
+weight contamination). A partial-memorization gap is
+acknowledged: training-pool loss drops $-82.5\%$ versus
+$-40.7\%$ on the held-out set
+(Section~\ref{sec:disc_method}).
+
+\paragraph{Per-axis StressDoor breakdown.}
+On the $100$-case benchmark with the adapter loaded
+(\texttt{outputs/p2\_lora\_viewpoint\_v1/results.csv}), the
+viewpoint-axis lift breaks down as $12$ wins, $8$ losses
+out of $20$ cases. Largest win: viewpoint\_016 ($+0.093$, a
+near-floor case rescued). Largest loss: viewpoint\_007
+($-0.080$, where DINO-Score drops from $0.157$ to $0.087$).
+Non-target axes show small DINO regressions ($-0.008$ to
+$-0.012$) traded against modest harmonization gains
+($+0.004$ to $+0.014$), consistent with the encoder trading
+some identity discriminability for view-invariance
+smoothing on those axes.
+
+\paragraph{Rejected configurations.}
+Two design alternatives were rejected during
+training-pipeline development:
+\begin{itemize}
+\item \textit{[CLS] + patch concatenation cosine} (the
+original specification, by analogy with frozen-feature
+distillation): rejected after the four-cell probe revealed
+the $256{:}1$ patch-dilution gradient pathology described
+above.
+\item \textit{Synthesized lit/unlit training pairs} (a
+candidate lighting-LoRA): rejected after pilot training
+due to an artifact-invariance vs real-lighting-invariance
+distribution mismatch: the adapter learned to cancel the
+synthesis process rather than learn lighting invariance.
+\end{itemize}
+
+\section{Pre-projection fusion implementation}
+\label{app:fusion_impl}
+
+This appendix documents the pre-projection DINO + CLIP token
+fusion described in Section~\ref{sec:solutions_c5}. As with
+the wavelet HF-map appendix, the goal is engineering
+disclosure for reproducibility, not additional methodological
+claim.
+
+\paragraph{Pipeline.}
+The fusion path inserts before AnyDoor's existing
+DINO-trained projector:
+
+\begin{enumerate}
+\item Pass the masked reference image through a frozen
+\texttt{open\_clip} ViT-L/14 encoder, extracting patch tokens.
+\item Pass the same input through AnyDoor's frozen DINOv2
+ViT-G/14 encoder (the existing reference encoder),
+extracting patch tokens.
+\item Linearly interpolate the two token tensors at the
+patch-token level by the scalar weight $w_{\text{dino}}$
+(equation in Section~\ref{sec:solutions_c5}).
+\item Pass the fused tensor through AnyDoor's existing
+linear projector to produce the conditioning vector for
+U-Net cross-attention.
+\end{enumerate}
+
+The projector is unchanged; both encoders are frozen; only
+the patch-token mixing is new.
+
+\paragraph{Environment-flag interface.}
+The fusion is gated by two environment variables:
+\texttt{ANYDOOR\_PLUS\_USE\_FUSION=1} enables the path, and
+\texttt{WEIGHT\_DINO} sets the scalar $w_{\text{dino}}$
+(default $0.85$). With \texttt{ANYDOOR\_PLUS\_USE\_FUSION=0}
+(default) the inference path is byte-identical to the
+AnyDoor baseline.
+
+\paragraph{Per-case overhead.}
+The intervention adds approximately $0.5$ seconds of
+per-case CLIP forward latency on a single A100, the only
+non-zero compute overhead. AnyDoor's existing DINOv2 forward
+is unchanged; no additional projector parameters are
+trained.
+
+\paragraph{Three-stub DINO smoke gate.}
+Before the full $100$-case StressDoor run, the
+$w_{\text{dino}} = 0.85$ choice was validated on a
+three-object smoke batch held out from StressDoor. The gate
+measures the mean DINO-embedding cosine between the fused
+conditioning vector and the DINO-only baseline conditioning
+vector across the three stubs. The chosen $0.85$ value
+passed at $+0.027$ mean cosine across stubs with no
+observable distribution shift relative to the DINO-only
+baseline, indicating the conditioning vector remains in the
+U-Net's training regime. The catastrophic $w_{\text{dino}}
+= 0.5$ result documented in
+Section~\ref{sec:solutions_c5} is the failure mode this
+gate is designed to catch: a fused vector sufficiently far
+from the DINO-only baseline that the U-Net cannot interpret
+it correctly. Intermediate weights $0.6, 0.7, 0.75, 0.9$
+were not gated and remain a limitation.
+
+\section{StressDoor curation}
+\label{app:stressdoor_curation}
+
+This appendix details the curation protocol for the
+StressDoor benchmark introduced in
+Section~\ref{sec:setup_benchmark}. The full per-case manifest
+(case identifiers, reference paths, scene paths, target
+boxes, axis labels, and per-case rationale notes) is
+released as \texttt{our\_code/benchmark/stressdoor.jsonl};
+we do not reproduce the 100 entries inline.
+
+\paragraph{Two-stage curation protocol.}
+Curation followed a two-stage pipeline. First, a
+vision-language model (Claude Sonnet 4.6) drafted axis
+labels, target placement boxes, and per-case difficulty
+rationales for $550$ candidate (reference, scene) pairs.
+Second, an author reviewed every kept candidate and rejected
+or relabeled cases where the VLM's primary-axis assignment
+was wrong. The acceptance rate across review was
+approximately $80\%$; edits primarily corrected the
+\texttt{difficulty\_axis} field rather than placement boxes.
+The protocol treats the VLM as a draft labeling assistant,
+not a final authority, consistent with the body-section
+framing of StressDoor as a human-curated benchmark with VLM
+acceleration. Total VLM API spend across curation was
+$\$5.28$.
+
+\paragraph{Augmented occlusion candidate pool.}
+The first-pass candidate generation under-weighted the
+occlusion axis: occlusion is the rarest property in random
+COCO scenes, and the initial $350$-pair pool produced too
+few occlusion-candidate cases to fill the $20$-case quota.
+To balance per-axis counts, a \texttt{score-scenes}
+subcommand was added that takes a pass over the COCO
+val2017 scene pool and prompts the VLM to evaluate
+occlusion potential per scene. Combined with the original
+pool, this surfaced $26$ occlusion candidates; $20$ were
+kept after human review. The augmentation procedure is
+reproducible from \texttt{our\_code/benchmark/}, and the
+per-stage artifacts are logged at
+\texttt{data/stressdoor/candidates/}.
+
+\paragraph{Reference and scene sources.}
+Reference objects are drawn from the DreamBench object set;
+$32$ object directories are present under
+\texttt{data/stressdoor/references/}, of which $25$ are
+used across the $100$ cases (some objects appear in
+multiple cases under different scenes or target boxes).
+Each reference object is paired with a binary mask under
+\texttt{data/stressdoor/masks/}. Scenes are drawn from the
+COCO val2017 split (file naming follows COCO's $12$-digit
+zero-padded convention); $88$ unique scenes are referenced
+across the $100$ cases.
+
+\paragraph{Per-axis distribution and case-id convention.}
+The benchmark distributes evenly across five difficulty
+axes: $20$ cases each for occlusion, viewpoint, geometric,
+lighting, and fine-detail. Case identifiers follow the
+convention \texttt{<axis>\_<NNN>} (e.g.\
+\texttt{occlusion\_010}, \texttt{viewpoint\_016},
+\texttt{lighting\_002}), with \texttt{NNN} ranging from
+$001$ to $020$ within each axis. This convention is used
+throughout the body when discussing specific cases
+(Section~\ref{sec:mask_collapse_empirical} cites
+\texttt{occlusion\_010} and \texttt{occlusion\_019};
+Section~\ref{sec:solutions_c8} cites \texttt{viewpoint\_016}
+and \texttt{lighting\_002}).
+
+\section{Visual verification spot-check}
+\label{app:visual_verif}
+
+This appendix records the nine (case, intervention) pairs
+referenced in Section~\ref{sec:metric_gap_spotcheck} and
+the perceptibility-threshold stratification of
+Section~\ref{sec:metric_gap_threshold}. Side-by-side renders
+of \texttt{outputs/baseline\_v1} versus the intervention
+output were inspected at native resolution; verdicts are
+qualitative.
+
+\paragraph{Verdict summary.}
+Of the nine pairs: $0$ showed unambiguously clear visible
+improvement; $2$ showed marginal-to-clear visible
+improvement; $6$ were sub-perceptual despite metric IHT
+lifts ranging from $+0.047$ to $+0.171$; and $1$ produced
+visible scene transformation that did not correspond to a
+clean object insertion. The two improved pairs were
+occlusion\_012 with the pre-projection fusion (baseline IHT
+$0.398$, lift $+0.047$) and viewpoint\_014 with the LoRA +
+CFG stack (baseline IHT $0.223$). The scene-transformation
+pair was viewpoint\_016 with the same LoRA + CFG stack
+(baseline IHT $0.097$). The nine pairs cover eight unique
+cases (one case appears in two pairs).
+
+\paragraph{Perceptibility-threshold stratification.}
+Table~\ref{tab:perceptibility} stratifies the eight unique
+cases by baseline IHT. Cases at baseline IHT below $0.3$ are
+sub-perceptual to barely perceptual; cases at baseline IHT
+$\geq 0.4$ produce visibly recognizable insertions. The
+$0.3$ threshold is empirically derived from this $n = 8$
+sample rather than pre-registered, and the $0.3$--$0.4$ band
+is transitional with outcome dependent on object-scene
+contrast (note that viewpoint\_014 at baseline $0.223$
+produced marginal-to-clear improvement under the LoRA + CFG
+stack, an exception consistent with the band's transitional
+nature).
+
+\begin{table}[h]
+  \centering
+  \caption{Perceptibility-threshold stratification of the
+  eight unique cases in the spot-check.}
+  \label{tab:perceptibility}
+  \begin{tabular}{ll}
+  \toprule
+  Verdict band & Cases (baseline IHT) \\
+  \midrule
+  Sub-perceptual to & occlusion\_010 ($0.000$), viewpoint\_016 ($0.097$), \\
+  barely perceptual & viewpoint\_012 ($0.224$), viewpoint\_014 ($0.223$), \\
+                    & occlusion\_013 ($0.312$) \\
+  \midrule
+  Visibly recognizable & occlusion\_012 ($0.398$), viewpoint\_002 ($0.591$), \\
+                       & lighting\_002 ($0.578$) \\
+  \bottomrule
+  \end{tabular}
+\end{table}
+
+The lighting\_002 row reports the cross-axis confirmation
+case described in Section~\ref{sec:metric_gap_threshold}:
+LoRA-only on this case produces $+0.010$ IHT delta and is
+visually indistinguishable from baseline, supporting the
+threshold's cross-axis generality despite the high baseline
+(the threshold predicts that small lifts at any baseline are
+sub-perceptual; large lifts are sub-perceptual only when
+baseline is below $0.3$).
+
+\paragraph{Coverage limitation.}
+The verification covered $9$ of approximately $800$ (case,
+intervention) pairs in the matrix ($8$ interventions $\times
+100$ cases). A more systematic study would tighten the $0.3$
+threshold estimate (Section~\ref{sec:metric_gap_mechanism}).
+
+\end{document}

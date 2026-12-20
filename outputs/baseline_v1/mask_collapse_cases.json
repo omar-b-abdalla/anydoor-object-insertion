@@ -1,0 +1,35 @@
+{
+  "n_cases": 22,
+  "case_ids": [
+    "fine_detail_004",
+    "fine_detail_015",
+    "geometric_001",
+    "geometric_017",
+    "lighting_011",
+    "lighting_019",
+    "lighting_020",
+    "occlusion_004",
+    "occlusion_005",
+    "occlusion_009",
+    "occlusion_010",
+    "occlusion_014",
+    "occlusion_015",
+    "occlusion_019",
+    "viewpoint_005",
+    "viewpoint_006",
+    "viewpoint_012",
+    "viewpoint_014",
+    "viewpoint_015",
+    "viewpoint_016",
+    "viewpoint_017",
+    "viewpoint_018"
+  ],
+  "per_axis_distribution": {
+    "fine_detail": 2,
+    "geometric": 2,
+    "lighting": 3,
+    "occlusion": 7,
+    "viewpoint": 8
+  },
+  "verification_method": "md5 hash comparison of rendered PNG outputs from baseline_v1 vs wavelet_v1, hashes match exactly for cases whose eroded reference mask becomes empty"
+}

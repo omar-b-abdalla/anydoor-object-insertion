@@ -1,0 +1,71 @@
+# Local working directory (notes, coordination files, scratch work)
+.local/
+
+# Local reference documents (canonical copies hosted externally, e.g. CVPR)
+docs/*.pdf
+
+# Data: heavy image bundles excluded; benchmark spec (candidates/) shipped.
+data/stressdoor/*
+!data/stressdoor/candidates/
+
+# Outputs: rendered images and run logs excluded; per-run results.csv and
+# JSON manifests are shipped (no exclusion needed for them). Smoke and
+# sanity-check runs are excluded entirely — only the 9 named ablation
+# runs ship.
+outputs/*/images/
+outputs/*/run.log
+outputs/*/run.pid
+outputs/session*/
+outputs/*_smoke/
+
+# Checkpoints: only the trained viewpoint LoRA adapter is shipped.
+checkpoints/*
+!checkpoints/lora_viewpoint/
+
+# Internal scratch from training runs (separate from published outputs/)
+runs/
+
+# Stray model weights anywhere in the tree
+*.pt
+*.ckpt
+*.safetensors
+*.pth
+
+# LaTeX build artifacts (regenerable from main.tex)
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+*.egg-info/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Secrets
+.env
+.env.*
+*.key
+
+# Weights & Biases training logs
+wandb/
+
+# Serialized objects (intermediate caches, preprocessed arrays)
+*.pkl
+*.pickle
+
+# Python build / distribution artifacts
+dist/
+build/
+*.so

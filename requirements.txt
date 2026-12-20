@@ -1,0 +1,33 @@
+# Core deep learning
+torch>=2.1.0
+torchvision>=0.16.0
+
+# AnyDoor dependencies
+omegaconf>=2.3.0
+einops>=0.7.0
+opencv-python>=4.8.0
+Pillow>=10.0.0
+numpy>=1.24.0
+scipy>=1.11.0
+
+# DINOv2 / HuggingFace
+transformers>=4.37.0
+huggingface-hub>=0.20.0
+
+# LoRA fine-tuning
+peft>=0.7.0
+
+# CLIP (open_clip variant used in fusion)
+open-clip-torch>=2.23.0
+
+# Benchmark metrics
+lpips>=0.1.4
+
+# Wavelet HF map
+PyWavelets>=1.5.0
+
+# VLM curation tool
+anthropic>=0.21.0
+
+# Misc utilities
+tqdm>=4.66.0
