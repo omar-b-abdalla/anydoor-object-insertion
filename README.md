@@ -60,7 +60,7 @@ anydoor-plus/
 - The full reproduction across the 9 ablation runs requires approximately 2 hours of A100 compute (≈10 minutes wall-clock per 100-case run), plus ~10 minutes for the LoRA adapter training.
 
 ```bash
-git clone https://github.com/Drob99/anydoor-object-insertion.git
+git clone https://github.com/omar-b-abdalla/anydoor-object-insertion.git
 cd anydoor-object-insertion
 
 conda env create -f environment.yaml
